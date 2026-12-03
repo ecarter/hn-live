@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HN Live</title>
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0b'/%3E%3Crect x='5' y='5' width='10' height='10' fill='%23ecebe8'/%3E%3Crect x='17' y='5' width='10' height='10' fill='%2368676a'/%3E%3Crect x='5' y='17' width='22' height='10' fill='%23a3a29e'/%3E%3C/svg%3E">
+<style>
+/* HN Live: the HN Daily look with no build, schedule or server. Everything is fetched in the browser on open:
+   ranks and comment order from the official HN API, overnight scorers and past days from Algolia's HN search. */
+:root{--bg:#0a0a0b;--panel:#121214;--panel2:#17171a;--line:#222226;--ink:#ecebe8;--soft:#a3a29e;--faint:#68676a}
+*{box-sizing:border-box}
+html{scrollbar-gutter:stable}
+body{margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:inherit}
+button{font:inherit;color:inherit}
+
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+  padding:12px 16px;background:rgba(10,10,11,.86);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+header h1{margin:0;font-size:15px;font-weight:600;letter-spacing:.01em;white-space:nowrap}
+header h1 span{color:var(--soft);font-weight:400}
+.nav{display:flex;border:1px solid var(--line);background:var(--panel)}
+.nav button{background:none;border:0;padding:5px 11px;cursor:pointer;color:var(--soft)}
+.nav button:hover:not(:disabled){color:var(--ink);background:#1d1d21}
+.nav button:disabled{opacity:.35;cursor:default}
+.nav button+button{border-left:1px solid var(--line)}
+.stat{color:var(--faint);font-size:12.5px;white-space:nowrap}
+.grow{flex:1}
+.keys{background:none;border:1px solid var(--line);color:var(--faint);padding:3px 9px;cursor:pointer}
+.keys:hover{color:var(--ink)}
+#q{width:200px;background:var(--panel);border:1px solid var(--line);color:var(--ink);padding:5px 9px;font:inherit;outline:none}
+#q:focus{border-color:#4a4a52}
+#q::placeholder{color:var(--faint)}
+.stat.new{color:#9fd8b0}
+@media (max-width:640px){#q{width:100%;order:9}}
+
+main{padding:8px 16px 64px}
+.sec{display:flex;align-items:baseline;gap:12px;margin:34px 0 12px}
+.sec h2{margin:0;font:400 26px/1.1 "Iowan Old Style","Palatino Linotype",Georgia,serif;letter-spacing:-.005em}
+.sec .n{color:var(--faint);font-size:12.5px}
+.sec::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent);order:1}
+.sec .n{order:2}
+.note{color:var(--faint);margin:-4px 0 14px;font-size:12.5px}
+
+/* Packed grid: columns of ~250px; size comes from rank within the section (rule in tileSize()). */
+/* Rows have a floor, not a fixed height: a long title grows its row instead of running into the meta line. */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));grid-auto-rows:minmax(150px,auto);grid-auto-flow:dense;gap:8px}
+.tile{--h:220;position:relative;container-type:inline-size;overflow:hidden;cursor:pointer;outline:none;
+  display:flex;flex-direction:column;padding:14px 15px 12px;text-decoration:none;
+  background:radial-gradient(120cqi 90cqi at 100% 0%,hsl(var(--h) 45% 22% / .55),transparent 70%),var(--panel);
+  border:1px solid var(--line);transition:border-color .2s,transform .2s,opacity .2s}
+.tile::before{content:"";position:absolute;inset:0 0 auto 0;height:2px;
+  background:linear-gradient(90deg,hsl(var(--h) 65% 62%),hsl(var(--h) 40% 40% / .25) 45%,transparent)}
+.tile:hover{border-color:#34343a}
+.tile.cur{border-color:hsl(var(--h) 60% 62%);box-shadow:0 0 0 1px hsl(var(--h) 60% 62%)}
+.tile.seen{opacity:.48}
+.tile.seen:hover,.tile.seen.cur{opacity:.85}
+.w2{grid-column:span 2}.h2{grid-row:span 2}
+@media (max-width:560px){.w2{grid-column:span 1}}
+
+/* The domain's monogram, sized to the tile: one letter, so a wall of text tiles still reads as distinct sources. */
+.mono{position:absolute;right:-.06em;bottom:-.28em;font:700 clamp(70px,38cqi,260px)/1 "Iowan Old Style",Georgia,serif;
+  color:hsl(var(--h) 50% 60% / .07);pointer-events:none;user-select:none;text-transform:lowercase}
+.src{display:flex;align-items:center;gap:7px;color:hsl(var(--h) 30% 72%);font-size:12px;min-width:0}
+.src img{width:14px;height:14px;flex:none}
+.src b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.src .rk{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums}
+.t{margin:8px 0 0;font-weight:560;font-size:clamp(15px,5.6cqi,19px);line-height:1.22;letter-spacing:-.005em;text-wrap:pretty}
+.w2 .t{font-size:clamp(17px,5.2cqi,30px)}
+@media (max-width:560px){.w2 .t{font-size:clamp(17px,5.2cqi,22px)}}
+.x{margin:8px 0 0;color:var(--soft);font-size:13px;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.m{margin-top:auto;padding-top:8px;display:flex;gap:12px;color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.m .hot{color:hsl(var(--h) 60% 68%)}
+/* Since-last-visit and rising marks. Fixed colours, not the tile's hue: they mean the same thing on every tile. */
+.flag{flex:none;font-size:10px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;padding:1px 5px;
+  background:#2f6b45;color:#e6f6ea}
+.mv{font-variant-numeric:tabular-nums;margin-right:6px}
+.mv.up{color:#8fd4a5}.mv.dn{color:#d99a8f}
+.m .x2{margin-left:auto;display:flex;gap:10px;min-width:0}
+.m .rise{color:#e7c37a;white-space:nowrap}
+.m .tag{color:hsl(var(--h) 40% 74%);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.muted{color:var(--faint);font-size:12.5px;margin:26px 0 0}
+.muted button{background:none;border:0;padding:0;color:var(--soft);text-decoration:underline;cursor:pointer}
+/* Interests and mute editor */
+.prefs>div{width:min(680px,92vw)}
+.prefs .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.prefs label{display:block;color:var(--soft);font-size:12.5px;margin-bottom:6px}
+.prefs textarea{width:100%;height:260px;background:#0d0d0f;border:1px solid var(--line);color:var(--ink);padding:8px;
+  font:12.5px/1.5 ui-monospace,Menlo,monospace;resize:vertical;outline:none}
+.prefs p{color:var(--faint);font-size:12.5px;margin:10px 0 14px}
+.prefs .row{display:flex;gap:8px;justify-content:flex-end}
+.prefs .row button{background:none;border:1px solid var(--line);padding:5px 14px;cursor:pointer;color:var(--soft)}
+.prefs .row button.pri{background:#26262a;color:var(--ink)}
+@media (max-width:640px){.prefs .cols{grid-template-columns:1fr}.prefs textarea{height:160px}}
+
+.state{color:var(--faint);padding:60px 0;text-align:center}
+.skel{background:linear-gradient(90deg,var(--panel),#18181b,var(--panel));background-size:200% 100%;animation:sk 1.4s infinite linear;border:1px solid var(--line)}
+@keyframes sk{to{background-position:-200% 0}}
+
+/* Story panel */
+.scrim{position:fixed;inset:0;z-index:30;background:rgba(5,5,6,.55);opacity:0;pointer-events:none;transition:opacity .2s}
+.scrim.on{opacity:1;pointer-events:auto}
+aside{--h:220;position:fixed;z-index:31;top:0;right:0;bottom:0;width:clamp(560px,46vw,820px);max-width:100vw;overflow-y:auto;
+  background:var(--panel);border-left:1px solid hsl(var(--h) 40% 40% / .6);transform:translateX(102%);transition:transform .22s ease;
+  overscroll-behavior:contain}
+aside.on{transform:none}
+aside .top{position:sticky;top:0;display:flex;gap:8px;align-items:center;padding:10px 16px;background:rgba(18,18,20,.92);
+  backdrop-filter:blur(10px);border-bottom:1px solid var(--line);z-index:1}
+aside .top button{background:none;border:1px solid var(--line);padding:4px 10px;cursor:pointer;color:var(--soft)}
+aside .top button:hover{color:var(--ink)}
+aside .pos{color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.body{padding:20px 24px 60px}
+.body .src{font-size:13px}
+.body h2{margin:10px 0 6px;font:400 30px/1.15 "Iowan Old Style","Palatino Linotype",Georgia,serif;text-wrap:balance}
+.body h2 a{text-decoration:none}
+.body h2 a:hover{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px}
+.body .m{margin:0 0 14px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 20px}
+.acts a{border:1px solid var(--line);padding:6px 12px;text-decoration:none;color:var(--soft)}
+.acts a:hover{color:var(--ink);border-color:hsl(var(--h) 50% 55%)}
+.acts a.pri{background:hsl(var(--h) 45% 30%);border-color:hsl(var(--h) 45% 40%);color:#fff}
+.story{color:var(--soft);border-left:2px solid hsl(var(--h) 40% 45%);padding-left:14px;margin:0 0 22px}
+h3.ct{margin:26px 0 8px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.c{padding:12px 0;border-top:1px solid var(--line)}
+.c .who{font-size:12px;color:var(--faint);margin-bottom:4px}
+.c .who b{color:hsl(var(--h) 30% 72%);font-weight:500}
+.ctext{overflow-wrap:anywhere}
+.ctext p{margin:.55em 0 0}
+.ctext pre{white-space:pre-wrap;background:#0d0d0f;padding:8px 10px;font-size:12.5px;overflow-x:auto}
+.ctext a{color:hsl(var(--h) 60% 72%)}
+.kids{margin:8px 0 0 4px;padding-left:14px;border-left:1px solid #2a2a2f}
+.kids .c{border-top:0;padding:8px 0 4px}
+.more{background:none;border:0;padding:6px 0 0;cursor:pointer;color:hsl(var(--h) 50% 68%);font-size:12.5px}
+
+/* Keys sheet */
+.sheet{position:fixed;inset:0;z-index:40;display:none;place-items:center;background:rgba(5,5,6,.7)}
+.sheet.on{display:grid}
+.sheet>div{background:var(--panel);border:1px solid var(--line);padding:20px 26px;min-width:300px}
+.sheet h3{margin:0 0 10px;font-size:13px;color:var(--soft);font-weight:500}
+.sheet dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;margin:0}
+.sheet dt{color:var(--ink);font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.sheet dd{margin:0;color:var(--soft)}
+@media (max-width:640px){aside{width:100vw}.body{padding:16px 16px 60px}.body h2{font-size:24px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hacker News <span id="when">/ Live</span></h1>
+  <div class="nav">
+    <button id="prev" title="Previous day ([)">&larr;</button>
+    <button id="today" title="Live front page (T)">Live</button>
+    <button id="next" title="Next day (])">&rarr;</button>
+  </div>
+  <span class="stat new" id="news"></span>
+  <span class="stat" id="read"></span>
+  <span class="grow"></span>
+  <input id="q" type="search" placeholder="Filter   /" autocomplete="off" spellcheck="false">
+  <span class="stat" id="upd"></span>
+  <button class="keys" id="foryou" title="Interests and mute list (,)">For you</button>
+  <button class="keys" id="help" title="Keyboard shortcuts (?)">?</button>
+</header>
+<main id="main"></main>
+<div class="scrim" id="scrim"></div>
+<aside id="panel" aria-hidden="true">
+  <div class="top">
+    <button id="pprev" title="Previous story (&larr;)">&larr;</button>
+    <button id="pnext" title="Next story (&rarr;)">&rarr;</button>
+    <span class="pos" id="ppos"></span>
+    <span class="grow"></span>
+    <button id="pclose" title="Close (Esc)">Close</button>
+  </div>
+  <div class="body" id="pbody"></div>
+</aside>
+<div class="sheet" id="sheet"><div>
+  <h3>Keyboard</h3>
+  <dl>
+    <dt>J K  &larr; &rarr;</dt><dd>Move between stories</dd>
+    <dt>Enter  C</dt><dd>Open the story panel</dd>
+    <dt>O</dt><dd>Open the article in a new tab</dd>
+    <dt>N</dt><dd>Next unread</dd>
+    <dt>[  ]</dt><dd>Previous / next day</dd>
+    <dt>T</dt><dd>Live front page</dd>
+    <dt>R</dt><dd>Refresh</dd>
+    <dt>/</dt><dd>Filter by title or domain</dd>
+    <dt>,</dt><dd>Edit interests and mute list</dd>
+    <dt>Esc</dt><dd>Close / clear the filter</dd>
+  </dl>
+</div></div>
+<div class="sheet prefs" id="prefs"><div>
+  <h3>For you</h3>
+  <div class="cols">
+    <div><label for="pi">Interests: matching stories are pinned to the top</label><textarea id="pi" spellcheck="false"></textarea></div>
+    <div><label for="pm">Mute: matching stories are hidden</label><textarea id="pm" spellcheck="false"></textarea></div>
+  </div>
+  <p>One word or phrase per line, matched as whole words against the title and domain, ignoring case.
+    Stored in this browser only.</p>
+  <div class="row"><button id="pcancel">Cancel</button><button class="pri" id="psave">Save</button></div>
+</div></div>
+
+<script>
+"use strict";
+const FB = "https://hacker-news.firebaseio.com/v0";
+const AL = "https://hn.algolia.com/api/v1";
+const TOP_N = 50;                   // front-page stories, by current rank
+const MISSED = {hours: 30, minPoints: 150, max: 15};
+const DAY_N = 40;                   // stories shown for a past day
+const SEEN_KEY = "hn-live-seen", SEEN_DAYS = 30;
+const SNAP_KEY = "hn-live-snap", PREFS_KEY = "hn-live-prefs";
+const SESSION_GAP = 30 * 60e3;      // away this long = a new visit; "new" is measured against the end of the last one
+const RISING = {max: 5, minPerHour: 20};
+const DEFAULT_PREFS = {
+  interests: ["shader", "shaders", "rendering", "ray tracing", "GPU", "WebGPU", "compiler", "compilers", "programming language",
+    "type system", "LLM", "LLMs", "coding agent", "microcontroller", "electronics", "Raspberry Pi", "ESP32", "self-hosted",
+    "self-hosting", "homelab"],
+  mute: [],
+};
+const $ = s => document.querySelector(s);
+const readLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const writeLS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let prefs = readLS(PREFS_KEY, DEFAULT_PREFS);
+let filterText = "", showMuted = false, lastSections = null, base = null;
+
+// ---------- state ----------
+let day = null;          // null = live; else "YYYY-MM-DD" (local)
+let list = [];           // stories in reading order across sections
+let cur = -1;            // keyboard cursor into list
+let panelOpen = false;
+let loadedAt = 0, loadSeq = 0;
+let seen = readLS(SEEN_KEY, {});
+{ const cut = Date.now() - SEEN_DAYS * 864e5; for (const k in seen) if (seen[k] < cut) delete seen[k]; }
+const saveSeen = () => writeLS(SEEN_KEY, seen);
+const markSeen = s => { if (!seen[s.id]) { seen[s.id] = Date.now(); saveSeen(); } };
+
+// ---------- helpers ----------
+const getJSON = async u => { const r = await fetch(u); if (!r.ok) throw new Error(r.status + " " + u); return r.json(); };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const domainOf = u => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
+// Colour rule: a story's hue comes from its domain, so the same source always looks the same; text posts by kind.
+function hueOf(s) {
+  if (!s.domain) return /^Show HN/i.test(s.title) ? 150 : /^Ask HN/i.test(s.title) ? 35 : 260;
+  let h = 2166136261; for (const c of s.domain) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return (h >>> 0) % 360;
+}
+function ago(t) {
+  const m = Math.max(1, Math.round((Date.now() / 1000 - t) / 60));
+  return m < 60 ? m + "m" : m < 48 * 60 ? Math.round(m / 60) + "h" : Math.round(m / 1440) + "d";
+}
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const parseDay = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+
+// HN and Algolia return HTML. Keep only the tags HN itself produces, and only http(s) links.
+function clean(html) {
+  const doc = new DOMParser().parseFromString(`<div>${html || ""}</div>`, "text/html");
+  const out = document.createElement("div");
+  const walk = (src, dst) => {
+    for (const n of src.childNodes) {
+      if (n.nodeType === 3) { dst.append(n.textContent); continue; }
+      if (n.nodeType !== 1) continue;
+      const tag = n.tagName.toLowerCase();
+      if (["p", "i", "em", "b", "strong", "pre", "code", "br"].includes(tag)) {
+        const e = document.createElement(tag); walk(n, e); dst.append(e);
+      } else if (tag === "a" && /^https?:/i.test(n.getAttribute("href") || "")) {
+        const e = document.createElement("a");
+        e.href = n.getAttribute("href"); e.target = "_blank"; e.rel = "noopener noreferrer";
+        walk(n, e); dst.append(e);
+      } else walk(n, dst);
+    }
+  };
+  walk(doc.body.firstChild, out);
+  return out.innerHTML;
+}
+const plain = html => new DOMParser().parseFromString(html || "", "text/html").body.textContent || "";
+
+const fromFB = (it, rank) => ({id: it.id, title: it.title || "", url: it.url || "", domain: domainOf(it.url || ""),
+  points: it.score || 0, comments: it.descendants || 0, by: it.by, time: it.time, text: it.text || "", rank});
+const fromAL = h => ({id: +h.objectID, title: h.title || "", url: h.url || "", domain: domainOf(h.url || ""),
+  points: h.points || 0, comments: h.num_comments || 0, by: h.author, time: h.created_at_i, text: h.story_text || ""});
+
+// ---------- loading ----------
+async function loadLive() {
+  const ids = (await getJSON(`${FB}/topstories.json`)).slice(0, TOP_N + 10);
+  const items = await Promise.all(ids.map(id => getJSON(`${FB}/item/${id}.json`).catch(() => null)));
+  const top = items.filter(it => it && !it.dead && !it.deleted && it.type === "story").slice(0, TOP_N).map((it, i) => fromFB(it, i + 1));
+  markChanges(top);
+  markRising(top);
+  const inTop = new Set(top.map(s => s.id));
+  const since = Math.floor(Date.now() / 1000 - MISSED.hours * 3600);
+  let missed = [];
+  try {
+    const r = await getJSON(`${AL}/search?tags=story&hitsPerPage=60&numericFilters=created_at_i>${since},points>${MISSED.minPoints}`);
+    missed = r.hits.map(fromAL).filter(s => !inTop.has(s.id)).sort((a, b) => b.points - a.points).slice(0, MISSED.max);
+  } catch (e) { console.warn("missed stories unavailable", e); }
+  return [
+    {title: "Front page", note: "", stories: top},
+    {title: "Left the front page", note: `Scored ${MISSED.minPoints}+ in the last ${MISSED.hours} hours, no longer in the top ${TOP_N}.`, stories: missed},
+  ];
+}
+// New since your last visit: the page keeps the last front page it showed. After SESSION_GAP away, that becomes
+// the baseline for the whole next visit, so refreshing mid-visit doesn't wipe the marks.
+function markChanges(top) {
+  const snap = readLS(SNAP_KEY, {});
+  const now = Date.now();
+  if (snap.last && now - snap.last.at > SESSION_GAP) snap.base = snap.last;
+  if (!snap.base && snap.last) snap.base = snap.last;
+  base = snap.base || null;
+  snap.last = {at: now, ranks: Object.fromEntries(top.map(s => [s.id, s.rank]))};
+  writeLS(SNAP_KEY, snap);
+  if (!base) return;
+  for (const s of top) {
+    const was = base.ranks[s.id];
+    s.isNew = was === undefined;
+    s.move = was === undefined ? 0 : was - s.rank;
+  }
+}
+// Rising: points per hour since posting (at least an hour, so a 10-minute-old story with 8 points doesn't win).
+function markRising(top) {
+  const now = Date.now() / 1000;
+  const rated = top.map(s => [s, s.points / Math.max(1, (now - s.time) / 3600)]).sort((a, b) => b[1] - a[1]);
+  for (const [s, v] of rated.slice(0, RISING.max)) if (v >= RISING.minPerHour) s.rising = Math.round(v);
+}
+async function loadDay(d) {
+  const start = Math.floor(parseDay(d).getTime() / 1000), end = start + 86400;
+  const r = await getJSON(`${AL}/search?tags=story&hitsPerPage=100&numericFilters=created_at_i>=${start},created_at_i<${end},points>20`);
+  const stories = r.hits.map(fromAL).sort((a, b) => b.points - a.points).slice(0, DAY_N);
+  stories.forEach((s, i) => s.rank = i + 1);
+  return [{title: "Top stories posted that day", note: "Ranked by today's points, not the front page as it stood that day.", stories}];
+}
+
+// ---------- rendering ----------
+// Size rule: the section's top story by points gets a 2x2 tile and the next three a double width.
+// (A thread that outgrew its score is marked by colour on its comment count instead: with no image or
+// excerpt, a taller tile was mostly empty.)
+function tileSize(s, i, ranked) {
+  const r = ranked.indexOf(s);
+  if (r === 0) return "w2 h2";
+  if (r <= 3) return "w2";
+  return "";
+}
+function tileHTML(s, size, idx) {
+  const mono = (s.domain || s.title.replace(/^(Ask|Show|Tell) HN:\s*/i, "") || "?")[0];
+  const fav = s.domain ? `<img src="https://${esc(s.domain)}/favicon.ico" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
+  const ex = !s.url && s.text ? `<p class="x">${esc(plain(s.text))}</p>` : "";
+  const hot = s.comments > s.points ? ' class="hot"' : "";
+  const flag = s.isNew ? `<span class="flag" title="Not on the front page at your last visit">new</span>` : "";
+  const mv = Math.abs(s.move || 0) >= 3
+    ? `<span class="mv ${s.move > 0 ? "up" : "dn"}" title="Rank change since your last visit">${s.move > 0 ? "↑" : "↓"}${Math.abs(s.move)}</span>` : "";
+  const extra = (s.rising ? `<span class="rise" title="Points per hour since posting">▲ ${s.rising}/h</span>` : "") +
+    (s.match ? `<span class="tag" title="Matched your interests">${esc(s.match)}</span>` : "");
+  return `<a class="tile ${size}${seen[s.id] ? " seen" : ""}" style="--h:${hueOf(s)}" data-i="${idx}" tabindex="-1"
+    href="${esc(s.url || "https://news.ycombinator.com/item?id=" + s.id)}">
+    <span class="mono">${esc(mono)}</span>
+    <span class="src">${fav}<b>${esc(s.domain || "news.ycombinator.com")}</b>${flag}<span class="rk">${mv}${s.rank ?? ""}</span></span>
+    <p class="t">${esc(s.title)}</p>${ex}
+    <span class="m"><span>${s.points} pts</span><span${hot}>${s.comments} comments</span><span>${ago(s.time)}</span>${extra ? `<span class="x2">${extra}</span>` : ""}</span>
+  </a>`;
+}
+// Whole-word, case-insensitive match of a list of words/phrases against title + domain; returns the first hit.
+const rxCache = new Map();
+function matchList(s, words) {
+  const hay = `${s.title} ${s.domain}`;
+  for (const w of words) {
+    let rx = rxCache.get(w);
+    if (!rx) { rx = new RegExp(`(^|[^\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}])`, "iu"); rxCache.set(w, rx); }
+    if (rx.test(hay)) return w;
+  }
+  return null;
+}
+// Mute, filter and the For you section are applied at render time, so editing them never refetches.
+function arrange(sections) {
+  const words = filterText.toLowerCase().split(/\s+/).filter(Boolean);
+  let muted = 0;
+  const pins = [];
+  const out = sections.map(sec => ({...sec, stories: sec.stories.filter(s => {
+    s.match = matchList(s, prefs.interests);
+    if (!showMuted && matchList(s, prefs.mute)) { muted++; return false; }
+    if (words.length && !words.every(w => `${s.title} ${s.domain}`.toLowerCase().includes(w))) return false;
+    if (s.match && !words.length) { pins.push(s); return false; }   // while filtering, stories stay in their sections
+    return true;
+  })}));
+  if (pins.length) out.unshift({title: "For you", note: "Matched your interests list. Edit it with the For you button or the , key.", stories: pins});
+  return {out, muted};
+}
+function renderAll() {
+  if (!lastSections) return;
+  const {out, muted} = arrange(lastSections);
+  render(out);
+  if (muted || showMuted) $("#main").insertAdjacentHTML("beforeend", showMuted
+    ? `<p class="muted">Showing muted stories. <button id="mt">Hide them</button></p>`
+    : `<p class="muted">${muted} ${muted === 1 ? "story" : "stories"} hidden by your mute list. <button id="mt">Show</button></p>`);
+  if (filterText && !list.length) $("#main").innerHTML = `<p class="state">Nothing matches “${esc(filterText)}”.</p>`;
+}
+function render(sections) {
+  list = [];
+  let html = "";
+  for (const sec of sections) {
+    if (!sec.stories.length) continue;
+    const ranked = [...sec.stories].sort((a, b) => b.points - a.points);
+    html += `<div class="sec"><h2>${esc(sec.title)}</h2><span class="n">${sec.stories.length}</span></div>`;
+    if (sec.note) html += `<p class="note">${esc(sec.note)}</p>`;
+    html += `<div class="grid">`;
+    for (const [i, s] of sec.stories.entries()) { html += tileHTML(s, tileSize(s, i, ranked), list.length); list.push(s); }
+    html += `</div>`;
+  }
+  $("#main").innerHTML = html || `<p class="state">No stories.</p>`;
+  cur = -1;
+  updateRead();
+}
+function skeleton() {
+  let h = `<div class="sec"><h2>Front page</h2></div><div class="grid">`;
+  for (let i = 0; i < 18; i++) h += `<div class="skel ${i === 0 ? "w2 h2" : i < 4 ? "w2" : ""}"></div>`;
+  $("#main").innerHTML = h + `</div>`;
+}
+function updateRead() {
+  const n = list.filter(s => seen[s.id]).length;
+  $("#read").textContent = list.length ? `${n} of ${list.length} read` : "";
+  const fresh = !day && base ? list.filter(s => s.isNew).length : 0;
+  $("#news").textContent = !day && base ? `${fresh} new since ${ago(base.at / 1000)} ago` : "";
+}
+function updateHeader() {
+  $("#when").textContent = day ? "/ " + parseDay(day).toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"}) : "/ Live";
+  $("#next").disabled = !day;
+  $("#today").disabled = !day;
+  document.title = day ? `HN ${day}` : "HN Live";
+  $("#upd").textContent = loadedAt && !day ? `updated ${ago(loadedAt / 1000)} ago`.replace("1m ago", "just now") : "";
+}
+
+async function load() {
+  const seq = ++loadSeq;
+  closePanel();
+  updateHeader();
+  skeleton();
+  try {
+    if (day) base = null;
+    const sections = day ? await loadDay(day) : await loadLive();
+    if (seq !== loadSeq) return;
+    loadedAt = Date.now();
+    lastSections = sections;
+    renderAll();
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    $("#main").innerHTML = `<p class="state">Couldn't load stories (${esc(e.message)}). Press R to retry.</p>`;
+  }
+  updateHeader();
+}
+
+// ---------- cursor + panel ----------
+const tiles = () => [...document.querySelectorAll(".tile")];
+function setCur(i, scroll = true) {
+  if (!list.length) return;
+  cur = Math.max(0, Math.min(list.length - 1, i));
+  tiles().forEach(t => t.classList.toggle("cur", +t.dataset.i === cur));
+  const t = tiles()[cur];
+  if (scroll && t) t.scrollIntoView({block: "nearest", behavior: "smooth"});
+  if (panelOpen) showPanel(cur);
+}
+function refreshSeen(i) {
+  const t = tiles()[i]; if (t) t.classList.add("seen");
+  updateRead();
+}
+async function showPanel(i) {
+  const s = list[i]; if (!s) return;
+  cur = i; panelOpen = true;
+  tiles().forEach(t => t.classList.toggle("cur", +t.dataset.i === cur));
+  markSeen(s); refreshSeen(i);
+  const p = $("#panel");
+  p.style.setProperty("--h", hueOf(s));
+  p.classList.add("on"); p.setAttribute("aria-hidden", "false"); $("#scrim").classList.add("on");
+  $("#ppos").textContent = `${i + 1} / ${list.length}`;
+  const hn = `https://news.ycombinator.com/item?id=${s.id}`;
+  $("#pbody").innerHTML = `
+    <div class="src">${s.domain ? `<img src="https://${esc(s.domain)}/favicon.ico" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}<b>${esc(s.domain || "news.ycombinator.com")}</b></div>
+    <h2><a href="${esc(s.url || hn)}" target="_blank" rel="noopener">${esc(s.title)}</a></h2>
+    <div class="m"><span>${s.points} pts</span><span>${s.comments} comments</span><span>${ago(s.time)} ago</span><span>by ${esc(s.by)}</span></div>
+    <div class="acts">${s.url ? `<a class="pri" href="${esc(s.url)}" target="_blank" rel="noopener">Read article</a>` : ""}
+      <a href="${hn}" target="_blank" rel="noopener">Thread on HN</a></div>
+    ${s.text ? `<div class="story ctext">${clean(s.text)}</div>` : ""}
+    <h3 class="ct">Top comments</h3><div id="cm"><p class="state" style="padding:20px 0">Loading comments…</p></div>`;
+  $("#panel").scrollTop = 0;
+  const want = s.id;
+  try {
+    // Algolia gives the whole tree in one request; HN's own item gives the order HN ranks top-level comments in.
+    const [tree, item] = await Promise.all([getJSON(`${AL}/items/${s.id}`), getJSON(`${FB}/item/${s.id}.json`).catch(() => null)]);
+    if (list[cur]?.id !== want || !panelOpen) return;
+    const order = new Map((item?.kids || []).map((k, j) => [k, j]));
+    const kids = (tree.children || []).filter(c => c.text && c.author)
+      .sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9));
+    $("#cm").innerHTML = kids.length ? kids.slice(0, 12).map(c => commentHTML(c, 0)).join("") +
+      (kids.length > 12 ? `<p><a class="more" href="${hn}" target="_blank" rel="noopener">${kids.length - 12} more top-level comments on HN</a></p>` : "")
+      : `<p class="state" style="padding:20px 0">No comments yet.</p>`;
+  } catch (e) {
+    if (list[cur]?.id === want) $("#cm").innerHTML = `<p class="state" style="padding:20px 0">Comments unavailable. <a href="${hn}" target="_blank" rel="noopener">Open on HN</a></p>`;
+  }
+}
+const count = c => (c.children || []).reduce((n, k) => n + (k.text ? 1 : 0) + count(k), 0);
+let cid = 0;
+function commentHTML(c, depth) {
+  const kids = (c.children || []).filter(k => k.text && k.author);
+  const n = count(c);
+  const id = "k" + (++cid);
+  // Replies stay folded: the first level opens on click, deeper levels open level by level.
+  return `<div class="c"><div class="who"><b>${esc(c.author)}</b> · ${ago(c.created_at_i)} ago</div>
+    <div class="ctext">${clean(c.text)}</div>
+    ${kids.length ? `<button class="more" data-k="${id}">${n} ${n === 1 ? "reply" : "replies"}</button>
+      <div class="kids" id="${id}" hidden>${depth < 6 ? kids.map(k => commentHTML(k, depth + 1)).join("") : ""}</div>` : ""}</div>`;
+}
+function closePanel() {
+  panelOpen = false;
+  const p = $("#panel"); p.classList.remove("on"); p.setAttribute("aria-hidden", "true");
+  $("#scrim").classList.remove("on");
+}
+function openArticle(i) {
+  const s = list[i]; if (!s) return;
+  markSeen(s); refreshSeen(i);
+  const a = document.createElement("a");
+  a.href = s.url || `https://news.ycombinator.com/item?id=${s.id}`; a.target = "_blank"; a.rel = "noopener";
+  a.click();
+}
+function nextUnread() {
+  for (let k = 1; k <= list.length; k++) { const i = (cur + k + list.length) % list.length; if (!seen[list[i].id]) return setCur(i); }
+}
+
+// ---------- events ----------
+$("#main").addEventListener("click", e => {
+  const t = e.target.closest(".tile"); if (!t) return;
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button === 1) { markSeen(list[+t.dataset.i]); refreshSeen(+t.dataset.i); return; }
+  e.preventDefault(); showPanel(+t.dataset.i);
+});
+$("#main").addEventListener("auxclick", e => { const t = e.target.closest(".tile"); if (t) { markSeen(list[+t.dataset.i]); refreshSeen(+t.dataset.i); } });
+$("#pbody").addEventListener("click", e => {
+  const b = e.target.closest("button.more[data-k]"); if (!b) return;
+  const k = document.getElementById(b.dataset.k); k.hidden = !k.hidden;
+});
+$("#scrim").onclick = closePanel; $("#pclose").onclick = closePanel;
+$("#pprev").onclick = () => setCur(cur - 1); $("#pnext").onclick = () => setCur(cur + 1);
+// Days before today come from Algolia; stepping forward onto today returns to the live front page.
+const shiftDay = d => { const base = day ? parseDay(day) : new Date(); base.setDate(base.getDate() + d);
+  const t = ymd(base); day = t >= ymd(new Date()) ? null : t; load(); };
+$("#prev").onclick = () => shiftDay(-1);
+$("#next").onclick = () => shiftDay(1);
+$("#today").onclick = () => { day = null; load(); };
+$("#help").onclick = () => $("#sheet").classList.toggle("on");
+$("#sheet").onclick = () => $("#sheet").classList.remove("on");
+
+// Filter
+let qTimer = 0;
+$("#q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(() => { filterText = $("#q").value.trim(); renderAll(); }, 120); });
+$("#q").addEventListener("keydown", e => {
+  if (e.key === "Escape") { $("#q").value = ""; filterText = ""; renderAll(); $("#q").blur(); }
+  else if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); $("#q").blur(); setCur(0); }
+});
+// Mute toggle
+$("#main").addEventListener("click", e => { if (e.target.id === "mt") { showMuted = !showMuted; renderAll(); } });
+// Interests and mute editor
+const lines = t => [...new Set(t.split("\n").map(x => x.trim()).filter(Boolean))];
+function openPrefs() {
+  $("#pi").value = prefs.interests.join("\n"); $("#pm").value = prefs.mute.join("\n");
+  $("#prefs").classList.add("on");
+  const pi = $("#pi"); pi.focus(); pi.setSelectionRange(0, 0); pi.scrollTop = 0;
+}
+const closePrefs = () => $("#prefs").classList.remove("on");
+$("#foryou").onclick = openPrefs;
+$("#pcancel").onclick = closePrefs;
+$("#prefs").addEventListener("click", e => { if (e.target.id === "prefs") closePrefs(); });
+$("#psave").onclick = () => {
+  prefs = {interests: lines($("#pi").value), mute: lines($("#pm").value)};
+  writeLS(PREFS_KEY, prefs); closePrefs(); renderAll();
+};
+
+document.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key;
+  if (e.target instanceof Element && e.target.matches("input, textarea")) { if (k === "Escape" && e.target.tagName === "TEXTAREA") closePrefs(); return; }
+  if (k === "/") { e.preventDefault(); closePanel(); $("#q").focus(); $("#q").select(); return; }
+  if (k === ",") { e.preventDefault(); openPrefs(); return; }
+  if (k === "Escape") {
+    if ($("#prefs").classList.contains("on")) closePrefs();
+    else if ($("#sheet").classList.contains("on")) $("#sheet").classList.remove("on");
+    else if (panelOpen) closePanel();
+    else if (filterText) { $("#q").value = ""; filterText = ""; renderAll(); }
+    return;
+  }
+  if (k === "?") { $("#sheet").classList.toggle("on"); return; }
+  if (["j", "ArrowRight"].includes(k) || (k === "ArrowDown" && panelOpen)) { e.preventDefault(); setCur(cur + 1); }
+  else if (["k", "ArrowLeft"].includes(k) || (k === "ArrowUp" && panelOpen)) { e.preventDefault(); setCur(cur < 0 ? 0 : cur - 1); }
+  else if ((k === "Enter" || k === "c") && cur >= 0) { e.preventDefault(); showPanel(cur); }
+  else if (k === "o" && cur >= 0) openArticle(cur);
+  else if (k === "n") nextUnread();
+  else if (k === "[") shiftDay(-1);
+  else if (k === "]" && day) shiftDay(1);
+  else if (k === "t" && day) { day = null; load(); }
+  else if (k === "r") load();
+});
+// Live view refreshes itself when you come back to the tab after 10 minutes away; the clock line ticks every minute.
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !day && !panelOpen && Date.now() - loadedAt > 6e5) load(); });
+setInterval(updateHeader, 60000);
+load();
+</script>
+</body>
+</html>
